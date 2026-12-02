@@ -1,0 +1,25 @@
+# TCP 수집 서버
+
+Qt CONFIG의 `sample_rate_hz`는 **10,000,000(10MHz)** 또는 **100,000,000(100MHz)**을 허용합니다. `channel_mask`는 `0xFF`, 프레임은 1MiB로 유지합니다.
+
+서버는 선택한 주파수를 변경하지 않고 `LA_IOC_CONFIG`의 `la_config.sample_rate_hz`에 전달합니다. CONFIG payload 8바이트, ioctl 구조체 크기와 명령 번호는 기존과 같습니다.
+
+## 드라이버 연동
+
+드라이버 담당자는 두 주파수를 모두 허용하고, 선택한 값에 맞게 실제 수집 클록을 설정해야 합니다. 현재 저장소의 `driver/logiccap_fops.c`는 아직 10MHz만 허용하므로 담당자의 수정본 적용이 필요합니다. 이 Qt·서버 변경에서는 드라이버와 FPGA 코드를 수정하지 않습니다.
+
+드라이버가 CONFIG를 거부하면 서버는 CONFIG_ACK에 오류를 반환합니다. 예를 들어 `EINVAL`은 `-1`이며 Qt는 수집을 시작하지 않습니다. 100MHz를 10MHz로 대체하여 실행하지 않습니다.
+
+`tcp_server/include/logiccap_uapi.h`의 `LA_SAMPLE_HZ`는 기본값입니다. 서버의 허용 주파수를 하나로 제한하지 않으며, 커널 측의 지원 여부를 보장하지 않습니다. 실제 드라이버와 UAPI 구조체·ioctl 번호는 일치해야 합니다.
+
+## 빌드·실행
+
+KR260 또는 WSL Ubuntu 등 Linux에서 실행합니다.
+
+```sh
+cmake -S tcp_server -B build-tcp-server -DCMAKE_BUILD_TYPE=Release
+cmake --build build-tcp-server --parallel
+./build-tcp-server/tcp_server --device --bind 0.0.0.0 --port 5000
+```
+
+100MHz·8채널의 원시 데이터는 초당 100MB입니다. 보드에서 PC까지의 전송과 Qt 디코딩이 이 처리량을 유지하는지는 실제 환경에서 확인해야 합니다.

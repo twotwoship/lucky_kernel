@@ -20,6 +20,7 @@ cmake --build build --config Release --parallel
 1. KR260 보드에서 호환되는 TCP 수집 서버를 실행하고 PC에서 접근할 수 있는 네트워크에 연결합니다.
 2. Qt Creator에서 **lucky_kernel**을 빌드·실행합니다.
 3. 상단 TCP 연결 설정에 **서버 또는 보드의 실제 IP와 포트 → 연결**을 누릅니다. 기본 포트는 5000이며 서버 설정과 일치해야 합니다.
+   **수집** 탭에서 **10 MHz / 100 MHz**를 선택합니다. 기본값은 10MHz이며, 100MHz 사용 시 서버와 드라이버가 해당 주파수를 지원해야 합니다.
 4. 설정이 유효하면 **수집시작** 버튼이 활성화됩니다. CONFIG_ACK 성공 뒤 자동으로 START를 보냅니다.
 5. **취소**는 STOP 요청입니다. ‘장치 정리 중’에는 최종 STOP_ACK를 기다립니다. 성공하면 TCP 연결을 유지하고 다시 수집할 수 있습니다.
 
@@ -56,7 +57,7 @@ UART는 패리티·프레이밍 오류, 중간에 종료된 데이터는 partial
 [TCP/Qt 문서](https://packetkimjunpyo.atlassian.net/wiki/spaces/SCRUM/pages/2719746)의 규격을 따릅니다.
 
 - 12B 고정 헤더(type/length/sequence), Little Endian. DATA payload는 정확히 1MiB입니다.
-- CONFIG payload=8B(10,000,000Hz / 0xFF), START/STOP payload=0B, ACK/ERROR payload=int32 4B.
+- CONFIG payload=8B(선택한 10,000,000Hz 또는 100,000,000Hz / 0xFF), START/STOP payload=0B, ACK/ERROR payload=int32 4B.
 - CONFIG_ACK 성공 → START → START_ACK 성공 후 RUNNING. 첫 DATA sequence=0, 이후 uint32 증가·순환을 검사합니다.
 - 잘못된 type/length/제어 sequence/ACK 순서/결과 코드는 프로토콜 오류로 연결을 종료합니다.
 - 수집 오류 ERROR나 sequence 불연속은 STOP을 1회 요청합니다. 이미 STOPPING이면 중복 요청하지 않습니다.
@@ -80,6 +81,9 @@ QTcpSocket·QTimer·파서·최근 프레임은 Network Worker 한 스레드가 
 
 ## 현재 지원 범위
 
+- 수집 주파수는 10MHz / 100MHz를 선택하며 설정 저장·복원, UART 해석과 파형 시간축에 같은 값이 적용됩니다. 주파수가 없던 이전 설정 파일은 10MHz로 읽습니다.
+- 100MHz 요청을 드라이버가 거부하면 CONFIG_ACK 오류로 표시하고 START를 보내지 않습니다. 10MHz로 자동 변경하지 않습니다.
+- 서버·드라이버·FPGA가 선택한 주파수를 실제로 지원해야 합니다. 100MHz의 무손실 연속 수집·실시간 디코딩 성능은 별도 실기 검증이 필요합니다.
 - TCP 수집 제어, 파형 표시 및 통신 해석 결과 표시를 지원합니다.
 - 디코딩 결과는 화면에 표시하며 파일 저장 기능은 제공하지 않습니다.
 - 실제 보드 입력의 정확도와 지속 수집 성능은 사용하는 서버·드라이버·FPGA 및 네트워크 환경에서 확인해야 합니다.
