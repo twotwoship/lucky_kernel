@@ -10,7 +10,7 @@
 #include <unistd.h>
 /* Check the driver ABI in every production build. */
 _Static_assert(FRAME_BYTES==LA_FRAME_BYTES,"Server/driver frame size mismatch");
-_Static_assert(LA_SAMPLE_HZ==10000000U && LA_CHANNEL_MASK_ALL==0xffU && LA_CAPTURE_KIB==1024U,
+_Static_assert(LA_CHANNEL_MASK_ALL==0xffU && LA_CAPTURE_KIB==1024U,
     "Supported capture contract mismatch");
 _Static_assert(sizeof(struct la_config)==12,"UAPI config ABI");
 _Static_assert(offsetof(struct la_config,sample_rate_hz)==4,"UAPI config field offset");
@@ -24,7 +24,7 @@ int device_open(Device *d, const ServerOptions *options) {
     return d->fd<0 ? -errno : 0;
 }
 int device_config(Device *d, uint32_t rate, uint32_t mask) {
-    if (rate!=LA_SAMPLE_HZ || mask!=LA_CHANNEL_MASK_ALL) return -EINVAL;
+    if ((rate!=10000000U && rate!=100000000U) || mask!=LA_CHANNEL_MASK_ALL) return -EINVAL;
     struct la_config config={.channel_mask=(__u8)mask, .reserved={0,0,0},
         .sample_rate_hz=rate, .capture_size_kib=LA_CAPTURE_KIB};
     return ioctl(d->fd,LA_IOC_CONFIG,&config)<0 ? -errno : 0;

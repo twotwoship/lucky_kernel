@@ -222,14 +222,19 @@
             </rect>
            </property>
            <property name="currentText">
-            <string>10Mhz</string>
+            <string>10 MHz</string>
            </property>
            <property name="currentIndex">
             <number>0</number>
            </property>
            <item>
             <property name="text">
-             <string>10Mhz</string>
+             <string>10 MHz</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>100 MHz</string>
             </property>
            </item>
           </widget>

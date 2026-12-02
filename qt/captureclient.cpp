@@ -69,8 +69,8 @@ public slots:
     }
     void start(quint32 sampleRate, quint32 channelMask, DecodeSettings decode) {
         if (state_!=CaptureState::Idle) return;
-        if (sampleRate!=10000000 || channelMask!=0xff) {
-            emit problem(-1,QStringLiteral("현재 수집은 10MHz / CH0~CH7 전체만 지원합니다."));
+        if ((sampleRate!=10000000 && sampleRate!=100000000) || channelMask!=0xff) {
+            emit problem(-1,QStringLiteral("수집은 10MHz 또는 100MHz / CH0~CH7 전체만 지원합니다."));
             return;
         }
         try {
@@ -84,7 +84,7 @@ public slots:
         elapsed_.invalidate(); lastDataMs_=0; attempt_=true;
         configPending_=true; startPending_=stopSent_=keepPendingPacket_=false;
         transition(CaptureState::Configuring);
-        emit logMessage(QStringLiteral("TX CONFIG · 10MHz / 0xFF"));
+        emit logMessage(QStringLiteral("TX CONFIG · %1MHz / 0xFF").arg(sampleRate/1000000));
         ackTimer_->start(); send(CaptureWire::configCommand(sampleRate,channelMask));
     }
     void stop() { beginStop(); }

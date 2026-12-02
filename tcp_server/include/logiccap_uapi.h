@@ -8,14 +8,14 @@
 
 #define LA_FRAME_BYTES      (1024U * 1024U)   /* DDR 프레임 1MiB 고정 */
 #define LA_READ_BYTES       LA_FRAME_BYTES    /* 권장 read() 크기. 다른 값도 허용 */
-#define LA_SAMPLE_HZ        10000000U         /* 1차 10MHz (최종 목표 100MHz) */
+#define LA_SAMPLE_HZ        10000000U         /* 기본값 10MHz; 지원 주파수는 드라이버가 검사 */
 #define LA_CAPTURE_KIB      1024U             /* CONFIG 캡처 크기(KiB) */
 #define LA_CHANNEL_MASK_ALL 0xFFU             /* CH0~CH7 */
 
 struct la_config {
     __u8  channel_mask;      /* 0xFF만 허용 */
     __u8  reserved[3];       /* 모두 0 */
-    __u32 sample_rate_hz;    /* 1차는 10,000,000만 허용. 100MHz 지원 시 100,000,000 추가 */
+    __u32 sample_rate_hz;    /* 서버 요청: 10,000,000 또는 100,000,000. 드라이버 지원 필요 */
     __u32 capture_size_kib;  /* 1024만 허용 */
 };                           /* 12바이트 */
 

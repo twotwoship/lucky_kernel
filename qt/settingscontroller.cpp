@@ -119,7 +119,7 @@ void SettingsController::arrangeWidgets() {
     outer->addWidget(status_);
     saveButton_ = new QPushButton(QStringLiteral("설정 저장"), ui_->groupSettings);
     saveButton_->setObjectName("btnSaveSettings");
-    saveButton_->setToolTip(QStringLiteral("그룹과 표시 설정을 저장합니다. 수집을 시작하지 않습니다."));
+    saveButton_->setToolTip(QStringLiteral("수집·통신·표시 설정을 저장합니다. 수집을 시작하지 않습니다."));
     outer->addWidget(saveButton_);
 
     auto *capture = new QVBoxLayout(ui_->tabCapture);
@@ -129,7 +129,7 @@ void SettingsController::arrangeWidgets() {
     captureForm->addRow(QStringLiteral("수집 채널"), new QLabel("CH0~CH7 (0xFF)", ui_->tabCapture));
     captureForm->addRow(QStringLiteral("수집 방식"), new QLabel(QStringLiteral("STOP까지 연속 수집"), ui_->tabCapture));
     capture->addLayout(captureForm);
-    auto *captureNote = new QLabel(QStringLiteral("현재 장치 규격은 10MHz·8채널입니다. "
+    auto *captureNote = new QLabel(QStringLiteral("10MHz / 100MHz·8채널 수집을 요청합니다. 선택한 주파수를 장치가 지원해야 합니다. "
         "통신 설정은 Qt 디코딩에 적용됩니다."), ui_->tabCapture);
     captureNote->setWordWrap(true);
     capture->addWidget(captureNote);
@@ -210,6 +210,7 @@ void SettingsController::arrangeWidgets() {
 void SettingsController::initializeChoices() {
     ui_->cmbSampleRate->clear();
     ui_->cmbSampleRate->addItem("10 MHz", 10000000);
+    ui_->cmbSampleRate->addItem("100 MHz", 100000000);
     channels(ui_->cmbUartRx, true);
     channels(ui_->cmbUartTx, true);
     channels(ui_->cmbSpiClk, false);
@@ -264,6 +265,7 @@ void SettingsController::connectWidgets() {
     for (auto *spin : {ui_->spinUartBaud, ui_->spinSpiWordBits})
         connect(spin, &QSpinBox::valueChanged, this, [this] { readEditor(); });
     connect(ui_->chkUartInvert, &QCheckBox::toggled, this, [this] { readEditor(); });
+    connect(ui_->cmbSampleRate, &QComboBox::currentIndexChanged, this, [this] { markChanged(); });
     connect(ui_->cmbValueFormat, &QComboBox::currentIndexChanged, this, [this] { markChanged(); });
     connect(ui_->chkShowDecodedValues, &QCheckBox::toggled, this, [this] { markChanged(); });
     connect(saveButton_, &QPushButton::clicked, this, [this] {
@@ -395,6 +397,7 @@ void SettingsController::refreshGroupNames() {
 
 CaptureSettings SettingsController::currentSettings() const {
     CaptureSettings settings;
+    settings.sampleRate = ui_->cmbSampleRate->currentData().toULongLong();
     settings.groups = groups_;
     settings.valueFormat = ui_->cmbValueFormat->currentIndex();
     settings.showDecodedValues = ui_->chkShowDecodedValues->isChecked();
@@ -403,6 +406,8 @@ CaptureSettings SettingsController::currentSettings() const {
 
 QStringList SettingsController::validationErrors(const CaptureSettings &settings) const {
     QStringList errors;
+    if (settings.sampleRate != 10000000 && settings.sampleRate != 100000000)
+        errors << QStringLiteral("샘플링 주파수는 10MHz 또는 100MHz를 선택하세요.");
     QString owners[8];
     QStringList names;
     for (const auto &g : settings.groups) {
@@ -509,6 +514,7 @@ bool SettingsController::savePreferences(QString *error) {
             {"i2cSda", int(g.i2c.sda)}, {"i2cScl", int(g.i2c.scl)}});
     }
     const QJsonObject object{{"version", 1}, {"groups", groups},
+        {"sampleRate", qint64(settings.sampleRate)},
         {"selectedRow", selected_}, {"valueFormat", settings.valueFormat},
         {"showDecodedValues", settings.showDecodedValues}};
     if (!QDir().mkpath(QFileInfo(settingsFile_).absolutePath())) {
@@ -574,10 +580,13 @@ bool SettingsController::loadPreferences(QString *error) {
         loaded.push_back(g);
     }
     CaptureSettings candidate;
+    candidate.sampleRate = object.contains("sampleRate")
+        ? quint64(object.value("sampleRate").toInteger(-1)) : 10000000;
     candidate.groups = loaded;
     const auto errors = validationErrors(candidate);
     if (!errors.isEmpty()) { *error = errors.join('\n'); return false; }
     loading_ = true;
+    ui_->cmbSampleRate->setCurrentIndex(ui_->cmbSampleRate->findData(int(candidate.sampleRate)));
     groups_ = loaded;
     ui_->listProtocolGroups->clear();
     for (int i = 0; i < groups_.size(); ++i) ui_->listProtocolGroups->addItem("");
