@@ -3,13 +3,15 @@
 #include <QByteArray>
 #include <deque>
 #include <memory>
+#include <functional>
 #include <vector>
 
-// Owned by the capture worker. Every accepted sample is fed exactly once.
+// Used by one decoder task at a time. Accepted samples stay contiguous.
 class CaptureDecodeSession {
 public:
     static constexpr size_t EventsPerDecoder=4096;
-    explicit CaptureDecodeSession(const DecodeSettings &settings);
+    using Recorder=std::function<void(const DecodedEvent &)>;
+    explicit CaptureDecodeSession(const DecodeSettings &settings, Recorder recorder={});
     ~CaptureDecodeSession();
     void feed(const QByteArray &samples, quint64 retainFrom);
     void finish();
@@ -18,6 +20,7 @@ public:
 private:
     struct Slot;
     std::vector<std::unique_ptr<Slot>> slots_;
+    Recorder recorder_;
     quint64 dropped_=0, retainFrom_=0;
     void trim();
 };

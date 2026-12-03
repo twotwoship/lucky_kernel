@@ -15,7 +15,7 @@
 
 namespace {
 constexpr int HeaderHeight=50, LabelWidth=90;
-constexpr qsizetype MaxSamples=4*1048576;
+constexpr qsizetype MaxSamples=32768;
 const QColor Colors[8] = {
     QColor("#F87171"), QColor("#FBBF24"), QColor("#A3E635"), QColor("#34D399"),
     QColor("#22D3EE"), QColor("#60A5FA"), QColor("#A78BFA"), QColor("#F472B6")
@@ -48,6 +48,7 @@ void WaveformWidget::setCaptureStatus(quint64 frames, quint64 bytes, bool receiv
     receivedFrames_=frames; receivedBytes_=bytes; receiving_=receiving; updateViewControls(); update();
 }
 void WaveformWidget::clearSamples() {
+    history_.reset(); historyError_.clear(); annotationsLimited_=false;
     samples_.clear(); latestSamples_.clear(); columns_.clear();
     decoded_.clear(); latestDecoded_.clear(); droppedDecodeEvents_=latestDroppedDecodeEvents_=0;
     firstSample_=latestFirst_=0; viewStart_=tailOffset_=0; viewCount_=256;
@@ -56,6 +57,7 @@ void WaveformWidget::clearSamples() {
 void WaveformWidget::setSamples(QByteArray samples, quint64 firstSample, quint64 sampleRate, bool live,
                                QVector<DecodedEvent> decoded, quint64 droppedDecodeEvents) {
     if (!sampleRate || samples.isEmpty()) { clearSamples(); return; }
+    history_.reset(); historyError_.clear(); annotationsLimited_=false;
     if (samples.size()>MaxSamples) {
         firstSample+=quint64(samples.size()-MaxSamples);
         samples=samples.right(MaxSamples);
@@ -64,43 +66,51 @@ void WaveformWidget::setSamples(QByteArray samples, quint64 firstSample, quint64
     latestDecoded_=std::move(decoded); latestDroppedDecodeEvents_=droppedDecodeEvents;
     // Only an explicit display pause freezes samples. Zoom/pan keep the viewport's
     // width and distance from the latest sample while new previews arrive.
-    if (live && !following_ && !samples_.isEmpty()) return;
+    if (live && !following_ && dataSize()!=0) return;
     displaySamples(latestSamples_,latestFirst_,latestRate_);
 }
 void WaveformWidget::displaySamples(const QByteArray &samples, quint64 first, quint64 rate) {
-    const bool hadSamples=!samples_.isEmpty();
+    const bool hadSamples=dataSize()!=0;
     const quint64 oldFirst=visibleFirstSample();
     samples_=samples; firstSample_=first; sampleRate_=rate;
     decoded_=latestDecoded_; droppedDecodeEvents_=latestDroppedDecodeEvents_;
     if (!hadSamples) viewCount_=256;
-    if (following_) viewStart_=double(samples_.size())-viewCount_-tailOffset_;
+    if (following_) viewStart_=double(dataSize())-viewCount_-tailOffset_;
     else viewStart_=oldFirst>=first ? double(oldFirst-first) : 0;
     clampView(); rememberTailOffset(); dirty_=true; updateViewControls(); update();
 }
 void WaveformWidget::rememberTailOffset() {
-    tailOffset_=std::max(0.0,double(samples_.size())-viewStart_-viewCount_);
+    tailOffset_=std::max(0.0,double(dataSize())-viewStart_-viewCount_);
 }
 void WaveformWidget::updateViewControls() {
     if (!pauseButton_ || !latestButton_) return;
     const QSignalBlocker blocker(pauseButton_);
     pauseButton_->setChecked(!following_);
     pauseButton_->setText(following_?QStringLiteral("화면 고정"):QStringLiteral("갱신 재개"));
-    pauseButton_->setEnabled(receiving_ && !samples_.isEmpty());
-    latestButton_->setEnabled(!latestSamples_.isEmpty());
+    pauseButton_->setEnabled(receiving_ && dataSize()!=0);
+    latestButton_->setEnabled((history_ && dataSize()) || !latestSamples_.isEmpty());
     pauseButton_->setGeometry(std::max(LabelWidth+10,width()-134),2,76,21);
     latestButton_->setGeometry(std::max(LabelWidth+88,width()-54),2,44,21);
 }
 void WaveformWidget::setViewPaused(bool paused) {
+    if (history_) return;
     following_=!paused; dragging_=false; setCursor(Qt::OpenHandCursor);
     if (following_ && !latestSamples_.isEmpty()) displaySamples(latestSamples_,latestFirst_,latestRate_);
     updateViewControls(); update();
+}
+void WaveformWidget::setHistory(CaptureHistoryPtr history, quint64 sampleRate) {
+    clearSamples(); history_=std::move(history);
+    sampleRate_=sampleRate?sampleRate:10000000; firstSample_=0;
+    viewStart_=tailOffset_=0; viewCount_=dataSize()?double(dataSize()):256;
+    following_=true; dirty_=true; updateViewControls(); update();
 }
 void WaveformWidget::setDecodeDisplay(int valueFormat, bool showValues) {
     valueFormat_=std::clamp(valueFormat,0,3); showDecodedValues_=showValues; update();
 }
 QVector<WaveformAnnotation> WaveformWidget::visibleDecodedAnnotations() const {
     QVector<WaveformAnnotation> result;
-    if (!showDecodedValues_ || samples_.isEmpty()) return result;
+    if (history_ && dirty_) const_cast<WaveformWidget *>(this)->rebuildColumns();
+    if (!showDecodedValues_ || !dataSize()) return result;
     const auto plot=plotRect();
     const double rowHeight=plot.height()/8;
     for (const auto &decoded:decoded_) {
@@ -121,7 +131,15 @@ QVector<WaveformAnnotation> WaveformWidget::visibleDecodedAnnotations() const {
     return result;
 }
 void WaveformWidget::focusDecoded() {
-    if (samples_.isEmpty()) return;
+    if (!dataSize()) return;
+    if (history_) {
+        const auto latest=history_->latestValue();
+        if (!latest) return;
+        const auto &e=latest->event;
+        viewCount_=std::max(256.0,double(e.end-e.begin)*4);
+        viewStart_=double(e.begin)+double(e.end-e.begin)/2-viewCount_/2;
+        clampView(); rememberTailOffset(); dirty_=true; update(); return;
+    }
     for (auto it=decoded_.crbegin();it!=decoded_.crend();++it) {
         const auto &e=it->event;
         if (e.kind!=logic::Kind::Data && e.kind!=logic::Kind::Address) continue;
@@ -143,22 +161,22 @@ bool WaveformWidget::event(QEvent *event) {
     return QWidget::event(event);
 }
 void WaveformWidget::clampView() {
-    if (samples_.isEmpty()) { viewStart_=0; return; }
-    const double size=double(samples_.size());
+    if (!dataSize()) { viewStart_=0; return; }
+    const double size=double(dataSize());
     viewCount_=std::clamp(viewCount_,std::min(8.0,size),size);
     viewStart_=std::clamp(viewStart_,0.0,std::max(0.0,size-viewCount_));
 }
 quint64 WaveformWidget::visibleFirstSample() const {
     return firstSample_+quint64(std::max(0.0,std::floor(viewStart_)));
 }
-qsizetype WaveformWidget::visibleSampleCount() const {
-    return samples_.isEmpty()?0:qsizetype(std::ceil(viewCount_));
+quint64 WaveformWidget::visibleSampleCount() const {
+    return !dataSize()?0:quint64(std::ceil(viewCount_));
 }
 QRectF WaveformWidget::plotRect() const {
     return QRectF(LabelWidth+10,HeaderHeight,std::max(1,width()-LabelWidth-20),std::max(1,height()-HeaderHeight));
 }
 QStringList WaveformWidget::timeAxisLabels() const {
-    if (samples_.isEmpty()) return {};
+    if (!dataSize()) return {};
     // Include the retained buffer's origin as well as the viewport's fractional
     // position. Zooming changes the span; panning changes this capture-time origin.
     const double start=double(firstSample_/sampleRate_)
@@ -190,34 +208,46 @@ QStringList WaveformWidget::timeAxisLabels() const {
     return labels;
 }
 void WaveformWidget::fitAll() {
-    if (samples_.isEmpty()) return;
-    viewStart_=tailOffset_=0; viewCount_=double(samples_.size()); dirty_=true; update();
+    if (!dataSize()) return;
+    viewStart_=tailOffset_=0; viewCount_=double(dataSize()); dirty_=true; update();
 }
 void WaveformWidget::followLatest() {
     following_=true; tailOffset_=0; dragging_=false; setCursor(Qt::OpenHandCursor);
-    if (!latestSamples_.isEmpty()) displaySamples(latestSamples_,latestFirst_,latestRate_);
+    if (history_) {
+        viewStart_=std::max(0.0,double(dataSize())-viewCount_); dirty_=true; update();
+    } else if (!latestSamples_.isEmpty()) displaySamples(latestSamples_,latestFirst_,latestRate_);
     updateViewControls();
 }
 void WaveformWidget::zoom(double factor, double anchor) {
-    if (samples_.isEmpty()) return;
+    if (!dataSize()) return;
     const double position=viewStart_+std::clamp(anchor,0.0,1.0)*viewCount_;
     viewCount_*=factor; clampView();
     viewStart_=position-std::clamp(anchor,0.0,1.0)*viewCount_;
     clampView(); rememberTailOffset(); dirty_=true; update();
 }
 void WaveformWidget::pan(double count) {
-    if (samples_.isEmpty()) return;
+    if (!dataSize()) return;
     viewStart_+=count; clampView(); rememberTailOffset(); dirty_=true; update();
 }
 void WaveformWidget::rebuildColumns() {
     columns_.clear();
-    if (samples_.isEmpty()) { dirty_=false; return; }
+    if (!dataSize()) { dirty_=false; return; }
     const int pixels=std::max(1,int(plotRect().width()));
+    if (history_) {
+        historyError_.clear(); annotationsLimited_=false;
+        const quint64 first=visibleFirstSample();
+        const quint64 count=std::min(visibleSampleCount(),dataSize()-first);
+        columns_=history_->waveform->columns(first,count,pixels,&historyError_);
+        QString decodeError;
+        decoded_=history_->events(first,first+count,8192,&annotationsLimited_,&decodeError);
+        if (historyError_.isEmpty()) historyError_=decodeError;
+        dirty_=false; return;
+    }
     columns_.resize(pixels);
     const auto *data=reinterpret_cast<const quint8 *>(samples_.constData());
     for (int x=0;x<pixels;++x) {
-        const qsizetype begin=std::clamp(qsizetype(std::floor(viewStart_+viewCount_*x/pixels)),qsizetype(0),samples_.size()-1);
-        const qsizetype end=std::clamp(qsizetype(std::floor(viewStart_+viewCount_*(x+1)/pixels)),begin+1,samples_.size());
+        const qsizetype begin=std::clamp(qsizetype(std::floor(viewStart_+viewCount_*x/pixels)),qsizetype(0),qsizetype(dataSize())-1);
+        const qsizetype end=std::clamp(qsizetype(std::floor(viewStart_+viewCount_*(x+1)/pixels)),begin+1,qsizetype(dataSize()));
         Column column; column.first=data[begin]; column.last=data[end-1];
         // Reduce all eight channels in one pass. OR/AND preserve even a one-sample
         // pulse inside a dense pixel bucket; selecting every Nth sample would lose it.
@@ -237,7 +267,7 @@ void WaveformWidget::paintEvent(QPaintEvent *event) {
     const QStringList axisLabels=timeAxisLabels();
     const int intervals=axisLabels.size()-1;
     painter.setPen(QColor("#383C45"));
-    if (!samples_.isEmpty()) {
+    if (dataSize()!=0) {
         for (int tick=0;tick<=intervals;++tick) {
             const qreal x=plot.left()+plot.width()*tick/intervals;
             painter.drawLine(QPointF(x,HeaderHeight),QPointF(x,height()));
@@ -252,7 +282,7 @@ void WaveformWidget::paintEvent(QPaintEvent *event) {
         painter.setPen(QColor("#383C45")); painter.drawLine(0,top,width()-1,top);
     }
     painter.setPen(QColor("#454A55")); painter.drawLine(LabelWidth,0,LabelWidth,height());
-    if (samples_.isEmpty()) {
+    if (!dataSize()) {
         painter.setPen(QColor("#BFC5CF"));
         painter.drawText(QRect(LabelWidth+10,0,width()-LabelWidth-10,HeaderHeight),Qt::AlignLeft|Qt::AlignVCenter,
                          QStringLiteral("시간축 — 수신 데이터 대기"));
@@ -261,16 +291,19 @@ void WaveformWidget::paintEvent(QPaintEvent *event) {
             (receiving_?QStringLiteral("첫 DATA 수신 대기"):QStringLiteral("수집 데이터 없음")));
         return;
     }
+    if (dirty_) rebuildColumns();
     QFont axisFont=painter.font(); axisFont.setPointSizeF(8.5); painter.setFont(axisFont);
     painter.setPen(QColor("#BFC5CF"));
-    const QString mode=receiving_?(following_?QStringLiteral("실시간"):QStringLiteral("화면 고정")):QStringLiteral("정지");
+    const QString mode=receiving_?(following_?QStringLiteral("실시간"):QStringLiteral("화면 고정"))
+        :(history_?QStringLiteral("정지 · 전체 기록"):QStringLiteral("정지"));
     painter.drawText(QRectF(plot.left(),0,std::max(1.0,plot.width()-126),25),Qt::AlignLeft|Qt::AlignVCenter,
         QStringLiteral("%1 MHz · 시작 %2 s · %3샘플 · %4")
             .arg(double(sampleRate_)/1000000,0,'f',1)
             .arg(double(visibleFirstSample())/double(sampleRate_),0,'f',8)
             .arg(visibleSampleCount()).arg(mode)
             +(showDecodedValues_?QStringLiteral(" · 해석 %1개").arg(decoded_.size()):QString())
-            +(droppedDecodeEvents_?QStringLiteral(" · 해석 이력 일부 생략"):QString()));
+            +(droppedDecodeEvents_?QStringLiteral(" · 미리보기 해석 일부 생략"):QString())
+            +(annotationsLimited_?QStringLiteral(" · 해석 밀집: 확대하여 확인"):QString()));
     for (int tick=0;tick<=intervals;++tick) {
         const double x=plot.left()+plot.width()*tick/intervals;
         const qreal labelWidth=painter.fontMetrics().horizontalAdvance(axisLabels[tick])+4;
@@ -280,7 +313,10 @@ void WaveformWidget::paintEvent(QPaintEvent *event) {
         if (tick==intervals) {text.moveRight(plot.right()); alignment=Qt::AlignRight|Qt::AlignVCenter;}
         painter.drawText(text,alignment,axisLabels[tick]);
     }
-    if (dirty_) rebuildColumns();
+    if (!historyError_.isEmpty()) {
+        painter.setPen(QColor("#FCA5A5"));
+        painter.drawText(plot,Qt::AlignCenter,QStringLiteral("기록 읽기 실패: ")+historyError_); return;
+    }
     painter.save(); painter.setClipRect(plot);
     for (int ch=0;ch<8;++ch) {
         const double top=HeaderHeight+available*ch/8.0, rowHeight=available/8.0;
@@ -314,13 +350,13 @@ void WaveformWidget::paintEvent(QPaintEvent *event) {
 }
 void WaveformWidget::resizeEvent(QResizeEvent *event) { dirty_=true; updateViewControls(); QWidget::resizeEvent(event); }
 void WaveformWidget::wheelEvent(QWheelEvent *event) {
-    if (samples_.isEmpty() || event->position().x()<plotRect().left()) {event->ignore(); return;}
+    if (!dataSize() || event->position().x()<plotRect().left()) {event->ignore(); return;}
     const int delta=event->angleDelta().y()?event->angleDelta().y():event->pixelDelta().y();
     if (delta) zoom(std::pow(2.0,-double(delta)/120.0),(event->position().x()-plotRect().left())/plotRect().width());
     setFocus(); event->accept();
 }
 void WaveformWidget::mousePressEvent(QMouseEvent *event) {
-    if (event->button()==Qt::LeftButton && plotRect().contains(event->position()) && !samples_.isEmpty()) {
+    if (event->button()==Qt::LeftButton && plotRect().contains(event->position()) && dataSize()!=0) {
         dragging_=true; lastMouse_=event->position(); setCursor(Qt::ClosedHandCursor);
         setFocus(); update(); event->accept(); return;
     }

@@ -1,13 +1,12 @@
 #include "captureclient.h"
 #include "captureprotocol.h"
-#include "capturedecode.h"
+#include "capturepipeline.h"
 #include <QElapsedTimer>
 #include <QTcpSocket>
 #include <QThread>
 #include <QTimer>
 #include <QtEndian>
 #include <algorithm>
-#include <deque>
 #include <utility>
 
 class CaptureWorker : public QObject {
@@ -18,7 +17,7 @@ public slots:
     void initialize() {
         if (socket_) return;
         socket_=new QTcpSocket(this);
-        socket_->setReadBufferSize(2*(CaptureWire::FrameSize+CaptureWire::HeaderSize));
+        socket_->setReadBufferSize(8*(CaptureWire::FrameSize+CaptureWire::HeaderSize));
         connectionTimer_=timer(timings_.connectMs);
         ackTimer_=timer(timings_.ackMs);
         dataTimer_=timer(timings_.dataMs);
@@ -74,13 +73,13 @@ public slots:
             return;
         }
         try {
-            decoders_=std::make_unique<CaptureDecodeSession>(decode);
+            decoders_=std::make_unique<CaptureDecodePipeline>(decode,timings_.progressMs);
         } catch (const std::exception &e) {
             emit problem(-1,QStringLiteral("디코더 설정 오류: ")+QString::fromUtf8(e.what()));
             return;
         }
-        statistics_={}; recent_.clear(); errorCode_=0; started_=false;
-        sampleRate_=sampleRate; lastPreviewFrame_=0;
+        statistics_={}; errorCode_=0; started_=false; recordingErrorReported_=false;
+        sampleRate_=sampleRate; lastPreviewEnd_=0;
         elapsed_.invalidate(); lastDataMs_=0; attempt_=true;
         configPending_=true; startPending_=stopSent_=keepPendingPacket_=false;
         transition(CaptureState::Configuring);
@@ -92,7 +91,7 @@ public slots:
     void shutdown() {
         initialize();
         closeSocket();
-        attempt_=false; recent_.clear();
+        attempt_=false;
     }
 signals:
     void stateChanged(CaptureState state);
@@ -170,29 +169,35 @@ private:
         if (progressInFlight_) return; // At most one pending progress event for a blocked GUI.
         updateStatistics();
         CapturePreview preview;
-        if (!recent_.empty() && lastPreviewFrame_!=statistics_.frames) {
-            preview.samples=recent_.back().right(32768);
-            preview.firstSample=statistics_.bytes-quint64(preview.samples.size());
+        const auto decoded=decoders_?decoders_->progress():CaptureDecodeWindow{};
+        if (!decoded.error.isEmpty() && !recordingErrorReported_) {
+            recordingErrorReported_=true;
+            recordProblem(-3,QStringLiteral("수집 기록 처리 실패: ")+decoded.error);
+            beginStop();
+        }
+        if (!decoded.samples.isEmpty() && lastPreviewEnd_!=decoded.endSample) {
+            preview.samples=decoded.samples;
+            preview.firstSample=decoded.firstSample;
             preview.sampleRate=sampleRate_;
-            preview.decoded=decoders_->events(preview.firstSample,statistics_.bytes);
-            preview.droppedDecodeEvents=decoders_->droppedEvents();
-            lastPreviewFrame_=statistics_.frames;
+            preview.decoded=decoded.decoded;
+            preview.droppedDecodeEvents=decoded.droppedEvents;
+            lastPreviewEnd_=decoded.endSample;
         }
         progressInFlight_=true; emit statisticsReady(statistics_,std::move(preview));
     }
     void finish(bool acknowledged, qint32 stopResult) {
         if (!attempt_) return;
         attempt_=false; progressTimer_->stop(); updateStatistics();
+        const auto decoded=decoders_->finish();
+        if (!decoded.error.isEmpty() && !recordingErrorReported_) {
+            recordingErrorReported_=true;
+            recordProblem(-3,QStringLiteral("수집 기록 처리 실패: ")+decoded.error);
+        }
         CaptureSnapshot snapshot;
         snapshot.statistics=statistics_; snapshot.errorCode=errorCode_;
         snapshot.started=started_; snapshot.stopAcknowledged=acknowledged; snapshot.stopResult=stopResult;
         snapshot.sampleRate=sampleRate_;
-        snapshot.recentSamples.reserve(qsizetype(recent_.size())*CaptureWire::FrameSize);
-        for (const auto &frame:recent_) snapshot.recentSamples.append(frame);
-        snapshot.firstRetainedSample=statistics_.bytes-quint64(snapshot.recentSamples.size());
-        decoders_->finish();
-        snapshot.decoded=decoders_->events(snapshot.firstRetainedSample,statistics_.bytes);
-        snapshot.droppedDecodeEvents=decoders_->droppedEvents();
+        snapshot.history=decoded.history;
         emit captureEnded(std::move(snapshot));
     }
     bool protocolFailure(const QString &message) { terminate(-7,message); return false; }
@@ -211,12 +216,22 @@ private:
                     .arg(statistics_.nextSequence).arg(packet.sequence));
                 beginStop(); return true;
             }
+            const auto submitted=decoders_->submit(packet.payload,statistics_.bytes);
+            if (submitted!=CaptureDecodePipeline::SubmitResult::Accepted) {
+                ++statistics_.discardedFrames;
+                statistics_.discardedBytes+=quint64(packet.payload.size());
+                const bool full=submitted==CaptureDecodePipeline::SubmitResult::Full;
+                const auto detail=decoders_->progress().error;
+                if (!detail.isEmpty()) recordingErrorReported_=true;
+                recordProblem(full?-5:-3,full
+                    ?QStringLiteral("수집 기록 대기 버퍼 한도 초과 · 수집 정지")
+                    :QStringLiteral("수집 기록 처리 실패 · 수집 정지: ")+detail);
+                beginStop(); return true;
+            }
             ++statistics_.nextSequence; ++statistics_.frames;
             statistics_.bytes+=quint64(packet.payload.size());
-            decoders_->feed(packet.payload,statistics_.bytes>4*1048576?statistics_.bytes-4*1048576:0);
             lastDataMs_=elapsed_.isValid()?elapsed_.elapsed():0;
-            recent_.push_back(std::move(packet.payload));
-            while (recent_.size()>4) recent_.pop_front();
+            // The pipeline records changes/events and releases the processed frame.
             return true;
         }
         const qint32 result=qFromLittleEndian<qint32>(packet.payload.constData());
@@ -266,9 +281,9 @@ private:
     }
     void drainSocket() {
         if (!socket_ || state_==CaptureState::Disconnected || aborting_) return;
-        qsizetype budget=256*1024;
+        qsizetype budget=1024*1024;
         while (budget>0 && socket_->bytesAvailable()>0 && state_!=CaptureState::Disconnected) {
-            const auto bytes=socket_->read(std::min<qint64>(64*1024,budget));
+            const auto bytes=socket_->read(std::min<qint64>(256*1024,budget));
             if (bytes.isEmpty()) break;
             budget-=bytes.size();
             if (state_==CaptureState::Running) dataTimer_->start();
@@ -290,16 +305,16 @@ private:
     CaptureWire::Parser parser_;
     CaptureState state_=CaptureState::Disconnected;
     CaptureStatistics statistics_;
-    std::deque<QByteArray> recent_;
-    std::unique_ptr<CaptureDecodeSession> decoders_;
+    std::unique_ptr<CaptureDecodePipeline> decoders_;
     QByteArray pendingWrites_;
     QElapsedTimer elapsed_;
     qint64 lastDataMs_=0;
     qint32 errorCode_=0;
-    quint64 sampleRate_=10000000, lastPreviewFrame_=0;
+    quint64 sampleRate_=10000000, lastPreviewEnd_=0;
     bool attempt_=false, started_=false, configPending_=false, startPending_=false;
     bool stopSent_=false, keepPendingPacket_=false, aborting_=false;
     bool readScheduled_=false, progressInFlight_=false, flushingWrites_=false;
+    bool recordingErrorReported_=false;
 };
 
 CaptureClient::CaptureClient(QObject *parent, CaptureTimings timings)
