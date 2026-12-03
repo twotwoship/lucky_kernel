@@ -1,7 +1,7 @@
 #pragma once
 #include <QByteArray>
 #include <QObject>
-#include "decodeddata.h"
+#include "capturehistory.h"
 
 class QThread;
 class CaptureWorker;
@@ -15,13 +15,10 @@ struct CaptureStatistics {
 };
 struct CaptureSnapshot {
     CaptureStatistics statistics;
-    QByteArray recentSamples; // Last <=4MiB only; never a whole-session archive.
-    quint64 firstRetainedSample=0;
+    CaptureHistoryPtr history; // Complete change/event log; raw frames are not retained.
     qint32 errorCode=0, stopResult=0;
     bool started=false, stopAcknowledged=false;
     quint64 sampleRate=10000000;
-    QVector<DecodedEvent> decoded;
-    quint64 droppedDecodeEvents=0;
 };
 struct CapturePreview {
     QByteArray samples; // At most 32KiB, coalesced with the progress update.
@@ -34,7 +31,7 @@ Q_DECLARE_METATYPE(CaptureStatistics)
 Q_DECLARE_METATYPE(CaptureSnapshot)
 Q_DECLARE_METATYPE(CapturePreview)
 
-// GUI-thread facade. QTcpSocket, framing, timers and recent samples are owned
+// GUI-thread facade. QTcpSocket, framing, timers and statistics are owned
 // exclusively by the worker thread. No per-frame payloads are queued to the GUI.
 class CaptureClient : public QObject {
     Q_OBJECT

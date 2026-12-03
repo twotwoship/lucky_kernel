@@ -93,8 +93,7 @@ MainWindow::MainWindow(QWidget *parent, const QString &preferencesFile)
     connect(capture_,&CaptureClient::captureEnded,this,[this](CaptureSnapshot snapshot) {
         latestCapture_=std::move(snapshot);
         latestStatistics_=latestCapture_.statistics;
-        waveform_->setSamples(latestCapture_.recentSamples,latestCapture_.firstRetainedSample,latestCapture_.sampleRate,false,
-                              latestCapture_.decoded,latestCapture_.droppedDecodeEvents);
+        waveform_->setHistory(latestCapture_.history,latestCapture_.sampleRate);
         waveform_->setCaptureStatus(latestStatistics_.frames,latestStatistics_.bytes,false);
         QString status;
         if (latestCapture_.stopAcknowledged && latestCapture_.stopResult==0)
@@ -104,8 +103,11 @@ MainWindow::MainWindow(QWidget *parent, const QString &preferencesFile)
         ui->lblCaptureStatus->setText(status);
         ui->lblCaptureStatus->setToolTip(statisticsText());
         ui->statusbar->showMessage(statisticsText());
-        appendLog(QStringLiteral("%1 · %2 · 최근 샘플 %3 MiB 보관")
-            .arg(status,statisticsText()).arg(double(latestCapture_.recentSamples.size())/1048576.0,0,'f',1));
+        const auto &history=latestCapture_.history;
+        appendLog(QStringLiteral("%1 · %2 · 파형 기록 %3 s · 해석 %4개 보관")
+            .arg(status,statisticsText())
+            .arg(history?double(history->sampleCount())/double(latestCapture_.sampleRate):0,0,'f',6)
+            .arg(history?history->eventCount():0));
     });
     refreshUi();
 }

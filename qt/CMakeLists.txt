@@ -5,11 +5,13 @@ include(GNUInstallDirs)
 add_subdirectory(decoders)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets Network)
+find_package(Threads REQUIRED)
 
 qt_standard_project_setup()
 
-add_library(capture_decode STATIC decodeddata.cpp decodeddata.h capturedecode.cpp capturedecode.h)
-target_link_libraries(capture_decode PUBLIC Qt::Core logic_decoders)
+add_library(capture_decode STATIC decodeddata.cpp decodeddata.h capturedecode.cpp capturedecode.h
+    capturepipeline.cpp capturepipeline.h capturehistory.cpp capturehistory.h)
+target_link_libraries(capture_decode PUBLIC Qt::Core logic_decoders Threads::Threads)
 target_include_directories(capture_decode PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(capture_decode PUBLIC cxx_std_17)
 

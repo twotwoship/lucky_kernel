@@ -2,6 +2,7 @@
 #include <QByteArray>
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 struct CaptureDecodeSession::Slot {
     DecoderConfiguration config;
@@ -13,18 +14,22 @@ struct CaptureDecodeSession::Slot {
     static auto make(const logic::SpiConfig &c,logic::Sink s) { return logic::SpiDecoder(c,std::move(s)); }
     static auto make(const logic::I2cConfig &c,logic::Sink s) { return logic::I2cDecoder(c,std::move(s)); }
 };
-CaptureDecodeSession::CaptureDecodeSession(const DecodeSettings &settings) {
+CaptureDecodeSession::CaptureDecodeSession(const DecodeSettings &settings, Recorder recorder)
+    : recorder_(std::move(recorder)) {
     if (settings.configurations.size()>8) throw std::invalid_argument("at most eight decoder inputs");
     for (const auto &entry:settings.configurations) {
         const size_t index=slots_.size();
         auto sink=[this,index](const logic::Event &event) {
             auto &slot=*slots_[index];
-            if (event.end<=retainFrom_) return;
-            if (slot.events.size()>=EventsPerDecoder) { slot.events.pop_front(); ++dropped_; }
             QString direction=slot.config.direction;
             if (const auto *spi=std::get_if<logic::SpiConfig>(&slot.config.config))
                 direction=event.channel==spi->mosi?"MOSI":"MISO";
-            slot.events.push_back({event,slot.config.groupId,slot.config.groupName,direction});
+            DecodedEvent decoded{event,slot.config.groupId,slot.config.groupName,direction};
+            // Record before applying the bounded live-preview retention policy.
+            if (recorder_) recorder_(decoded);
+            if (event.end<=retainFrom_) return;
+            if (slot.events.size()>=EventsPerDecoder) { slot.events.pop_front(); ++dropped_; }
+            slot.events.push_back(std::move(decoded));
         };
         std::visit([&](const auto &config) { slots_.push_back(std::make_unique<Slot>(entry,config,sink)); },entry.config);
     }

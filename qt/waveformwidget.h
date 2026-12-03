@@ -5,7 +5,7 @@
 #include <QByteArray>
 #include <QVector>
 #include <QStringList>
-#include "decodeddata.h"
+#include "capturehistory.h"
 class QToolButton;
 
 struct WaveformAnnotation {
@@ -23,6 +23,7 @@ public:
     void setCaptureStatus(quint64 frames, quint64 bytes, bool receiving);
     void setSamples(QByteArray samples, quint64 firstSample, quint64 sampleRate, bool live,
                     QVector<DecodedEvent> decoded={}, quint64 droppedDecodeEvents=0);
+    void setHistory(CaptureHistoryPtr history, quint64 sampleRate);
     void setDecodeDisplay(int valueFormat, bool showValues);
     QVector<WaveformAnnotation> visibleDecodedAnnotations() const;
     void focusDecoded();
@@ -30,9 +31,9 @@ public:
     void fitAll();
     void followLatest();
     void setViewPaused(bool paused);
-    qsizetype sampleCount() const { return samples_.size(); }
+    quint64 sampleCount() const { return dataSize(); }
     quint64 visibleFirstSample() const;
-    qsizetype visibleSampleCount() const;
+    quint64 visibleSampleCount() const;
     bool followingLatest() const { return following_; }
     // Labels at evenly spaced positions, measured from the capture's first sample.
     QStringList timeAxisLabels() const;
@@ -50,7 +51,10 @@ protected:
 private:
     quint64 receivedFrames_=0, receivedBytes_=0;
     bool receiving_=false;
-    struct Column { quint8 first=0, last=0, any=0, all=0xff; };
+    using Column=HistoryColumn;
+    CaptureHistoryPtr history_;
+    QString historyError_;
+    bool annotationsLimited_=false;
     QByteArray samples_, latestSamples_;
     QVector<DecodedEvent> decoded_, latestDecoded_;
     int valueFormat_=0;
@@ -63,6 +67,7 @@ private:
     QToolButton *pauseButton_=nullptr, *latestButton_=nullptr;
     QPointF lastMouse_;
     QVector<Column> columns_;
+    quint64 dataSize() const { return history_?history_->sampleCount():quint64(samples_.size()); }
     QRectF plotRect() const;
     void displaySamples(const QByteArray &samples, quint64 first, quint64 rate);
     void clampView();
