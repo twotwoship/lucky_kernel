@@ -44,7 +44,7 @@ bool command_pop_locked(ServerShared *s, Command *c) {
 }
 bool result_push_locked(ServerShared *s, Result r) {
     if (s->res_count==RESULT_COUNT ||
-        (r.type==RES_DATA ? s->data_count==BUFFER_COUNT : s->res_count-s->data_count==4)) return false;
+        (r.type==RES_DATA ? s->data_count==BUFFER_COUNT : s->res_count-s->data_count==CONTROL_RESULT_COUNT)) return false;
     s->results[(s->res_head+s->res_count)%RESULT_COUNT]=r; ++s->res_count;
     if (r.type==RES_DATA) ++s->data_count;
     return true;

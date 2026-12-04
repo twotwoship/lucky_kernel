@@ -4,9 +4,11 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
-#define BUFFER_COUNT 4
+#define BUFFER_COUNT 16
 #define COMMAND_COUNT 4
-#define RESULT_COUNT 8
+/* Reserve control results independently of queued DATA frames. */
+#define CONTROL_RESULT_COUNT 4
+#define RESULT_COUNT (BUFFER_COUNT + CONTROL_RESULT_COUNT)
 enum BufferState { BUF_FREE, BUF_FILLING, BUF_QUEUED, BUF_SENDING };
 typedef struct { uint8_t *data; size_t used; uint32_t sequence; uint64_t generation; enum BufferState state; } FrameBuffer;
 typedef struct { WireCommand wire; uint64_t generation; } Command;
