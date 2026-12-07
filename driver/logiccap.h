@@ -9,6 +9,7 @@
 #include <linux/dmaengine.h>
 #include <linux/irqreturn.h>
 #include <linux/kref.h>
+#include <linux/ktime.h>
 #include <linux/miscdevice.h>
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
@@ -53,7 +54,7 @@
 #define LC_DMACR_RS		BIT(0)
 #define LC_DMACR_RESET		BIT(2)
 #define LC_DMA_HALT_US		10000	/* 1블록(10MHz 6.5 ms, 100MHz 0.65 ms)보다 길게 */
-#define LC_DMA_DRAIN_US		20000	/* 제출한 2블록(10MHz 13 ms)이 끝날 때까지 */
+#define LC_DMA_DRAIN_US		60000	/* 제출한 요청이 끝날 때까지 (10MHz 2블록 13 ms, 100MHz 64블록 42 ms) */
 #define LC_DMASR_HALTED		BIT(0)
 #define LC_DMASR_ERR_MASK	(BIT(4) | BIT(5) | BIT(6) | BIT(8) | BIT(9) | BIT(10))
 
@@ -62,6 +63,11 @@
 #define LC_BLKS_PER_FRAME	(LC_FRAME_BYTES / LC_BLK_BYTES)
 #define LC_NSLOTS_MIN		2
 #define LC_NSLOTS_MAX		8
+
+/* DMA에 미리 넣어 두는 64 KiB 요청 수. 완료 콜백이 (깊이 - 1)블록 늦어도 DMA가 쉬지 않음 */
+#define LC_DMA_DEPTH_SLOW	2	/* 10MHz: 1블록 6.5 ms */
+#define LC_DMA_DEPTH_FAST	64	/* 100MHz: 1블록 0.66 ms. 콜백이 10 ms 넘게 밀려도 되게 4 MiB(42 ms) 앞서 제출 */
+#define LC_DMA_DEPTH_MAX	64
 
 /* DMA 정지 확인 비트 */
 #define LC_DMA_WRITES_STOPPED	BIT(0)	/* Halted 확인 */
@@ -85,7 +91,8 @@ enum lc_stop_origin {
 	LC_ORIGIN_START,
 };
 
-enum lc_cause { LC_CAUSE_DMA, LC_CAUSE_OVERRUN, LC_CAUSE_FPGA };
+/* OVERRUN: FPGA BRAM 넘침(IRQ), SLOT: DDR 슬롯이 없어 DMA 요청이 바닥남 */
+enum lc_cause { LC_CAUSE_DMA, LC_CAUSE_OVERRUN, LC_CAUSE_SLOT, LC_CAUSE_FPGA };
 
 struct logiccap_dev;
 
@@ -158,7 +165,13 @@ struct logiccap_dev {
 	u32			read_idx;
 	u32			read_off;
 	u32			inflight;
+	u32			dma_depth;	/* START 때 정함 */
 	u64			fill_seq;
+
+	/* 진단: START 이후 완료 콜백 간격 최대, 콜백 직후 남은 요청 최소 */
+	ktime_t			last_cb;
+	s64			cb_gap_max_us;
+	u32			inflight_low;
 
 	u64			dma_done, frames_ready, frames_read;
 	u64			dma_errors, overruns, err_irqs;
@@ -171,6 +184,7 @@ extern unsigned int lc_param_nslots;
 extern unsigned int lc_param_fault_poll_ms;
 extern unsigned int lc_param_test_src;
 extern unsigned int lc_param_test_div;
+extern unsigned int lc_param_dma_depth;
 extern bool lc_param_stop_debug;
 
 /* logiccap_main.c */
@@ -190,6 +204,8 @@ bool lc_buf_readable(struct logiccap_dev *lc);
 
 /* logiccap_dma.c */
 int lc_dma_submit_one(struct logiccap_dev *lc);
+int lc_dma_refill(struct logiccap_dev *lc);
+u32 lc_dma_depth_for(const struct la_config *cfg);
 bool lc_dma_hw_fault(struct logiccap_dev *lc);
 u32 lc_dma_stop(struct logiccap_dev *lc, struct lc_stop_diag *diag);
 int lc_dma_rechan(struct logiccap_dev *lc);

@@ -55,12 +55,44 @@ int lc_dma_submit_one(struct logiccap_dev *lc)
 	return 0;
 }
 
+/* 샘플링 레이트별 DMA 요청 깊이. 시험용 분주(test_div)는 속도를 모르므로 얕게 */
+u32 lc_dma_depth_for(const struct la_config *cfg)
+{
+	if (lc_param_dma_depth)
+		return lc_param_dma_depth;
+	if (!lc_param_test_div && cfg->sample_rate_hz == LA_SAMPLE_HZ_100M)
+		return LC_DMA_DEPTH_FAST;
+	return LC_DMA_DEPTH_SLOW;
+}
+
+/*
+ * dma_depth까지 1건씩 제출·issue_pending. lock 안에서 호출.
+ * 다음 프레임 슬롯이 아직 FREE가 아니면 거기서 멈춤(오류 아님, read가 슬롯을 비우면 다시 호출).
+ * 반환: 0 / 제출 실패 -EIO
+ */
+int lc_dma_refill(struct logiccap_dev *lc)
+{
+	int ret;
+
+	while (lc->inflight < lc->dma_depth) {
+		ret = lc_dma_submit_one(lc);
+		if (ret == -ENOSPC)
+			break;
+		if (ret)
+			return ret;
+		dma_async_issue_pending(lc->rx_chan);
+	}
+	return 0;
+}
+
 static void lc_dma_done_cb(void *param, const struct dmaengine_result *res)
 {
 	struct lc_req *req = param;
 	struct logiccap_dev *lc = req->lc;
 	struct lc_slot *s;
 	unsigned long flags;
+	ktime_t now;
+	s64 gap;
 	bool fault;
 	int ret;
 
@@ -68,6 +100,15 @@ static void lc_dma_done_cb(void *param, const struct dmaengine_result *res)
 
 	if (lc->inflight)
 		lc->inflight--;
+
+	/* 진단: 콜백 간격 (tasklet 지연이 길면 DMA가 굶음) */
+	if (lc->dma_active) {
+		now = ktime_get();
+		gap = ktime_us_delta(now, lc->last_cb);
+		if (gap > lc->cb_gap_max_us)
+			lc->cb_gap_max_us = gap;
+		lc->last_cb = now;
+	}
 
 	/* 전송 오류 또는 짧은 패킷 */
 	if (res->result != DMA_TRANS_NOERROR || res->residue != 0) {
@@ -98,15 +139,15 @@ static void lc_dma_done_cb(void *param, const struct dmaengine_result *res)
 		}
 	}
 
-	/* 다음 1건 제출 */
+	/* 깊이까지 보충. 남은 요청이 0인데 슬롯이 없으면 DMA가 멈추므로 오버런 */
 	if (!fault && lc->dma_active) {
-		ret = lc_dma_submit_one(lc);
-		if (ret == -ENOSPC)
-			lc_enter_error(lc, -EOVERFLOW, LC_CAUSE_OVERRUN);
-		else if (ret)
+		if (lc->inflight < lc->inflight_low)
+			lc->inflight_low = lc->inflight;
+		ret = lc_dma_refill(lc);
+		if (ret)
 			lc_enter_error(lc, -EIO, LC_CAUSE_DMA);
-		else
-			dma_async_issue_pending(lc->rx_chan);
+		else if (!lc->inflight)
+			lc_enter_error(lc, -EOVERFLOW, LC_CAUSE_SLOT);
 	}
 out:
 	spin_unlock_irqrestore(&lc->lock, flags);
@@ -128,7 +169,7 @@ static u32 lc_inflight(struct logiccap_dev *lc)
  * 커널 6.8 xilinx_dma는 완료 IRQ에서 pending 요청이 있으면 RS를 다시 켬
  * (xilinx_dma_irq_handler → start_transfer). stop_transfer가 RS를 끈 뒤
  * 이게 끼어들면 남은 요청을 마저 쓰고 Idle(RS=1)이 돼 Halted를 몇 분 기다림 (DMASR 0x1000a).
- * 1) 제출한 요청이 다 끝나길 기다림 (새 제출 없음, 최대 2블록)
+ * 1) 제출한 요청이 다 끝나길 기다림 (새 제출 없음, 최대 dma_depth블록)
  * 2) RS를 끄고 Halted 대기, 안 되면 소프트 리셋. 반환: 리셋했으면 true
  */
 static bool lc_dma_halt(struct logiccap_dev *lc, s64 *wait_us)

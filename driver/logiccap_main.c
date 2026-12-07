@@ -30,6 +30,10 @@ unsigned int lc_param_test_div;
 module_param_named(test_div, lc_param_test_div, uint, 0444);
 MODULE_PARM_DESC(test_div, "test only: force SAMPLE_DIV (1..65535), 0 = off");
 
+unsigned int lc_param_dma_depth;
+module_param_named(dma_depth, lc_param_dma_depth, uint, 0444);
+MODULE_PARM_DESC(dma_depth, "64 KiB DMA requests queued ahead (1..64), 0 = auto (100MHz 64, else 2)");
+
 bool lc_param_stop_debug;
 module_param_named(stop_debug, lc_param_stop_debug, bool, 0644);
 MODULE_PARM_DESC(stop_debug, "log STOP diagnostics");
@@ -95,6 +99,11 @@ static int lc_probe(struct platform_device *pdev)
 	if (lc_param_fault_poll_ms < 10 || lc_param_fault_poll_ms > 1000) {
 		dev_err(dev, "fault_poll_ms %u out of range (10..1000)\n",
 			lc_param_fault_poll_ms);
+		return -EINVAL;
+	}
+	if (lc_param_dma_depth > LC_DMA_DEPTH_MAX) {
+		dev_err(dev, "dma_depth %u out of range (0..%u)\n",
+			lc_param_dma_depth, LC_DMA_DEPTH_MAX);
 		return -EINVAL;
 	}
 	if (lc_param_test_div > 0xFFFF || lc_param_test_src > 1) {
@@ -212,8 +221,8 @@ static int lc_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_slots;
 
-	dev_info(dev, "probed: nslots=%u irq=%d fault_poll_ms=%u%s%s\n",
-		 lc->nslots, lc->err_irq, lc_param_fault_poll_ms,
+	dev_info(dev, "probed: nslots=%u irq=%d fault_poll_ms=%u dma_depth=%u%s%s\n",
+		 lc->nslots, lc->err_irq, lc_param_fault_poll_ms, lc_param_dma_depth,
 		 lc_param_test_src ? " test_src=1" : "",
 		 lc_param_test_div ? " test_div" : "");
 	return 0;
