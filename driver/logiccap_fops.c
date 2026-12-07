@@ -13,12 +13,34 @@
 
 #include "logiccap.h"
 
+static const char *const lc_cause_name[] = {
+	[LC_CAUSE_DMA] = "dma",
+	[LC_CAUSE_OVERRUN] = "fpga-overrun",
+	[LC_CAUSE_SLOT] = "slot-full",
+	[LC_CAUSE_FPGA] = "fpga",
+};
+
+/*
+ * 수집 중 첫 오류 기록. lock 안(IRQ·콜백 포함)에서 호출.
+ * FPGA ERR_FLAGS는 IRQ 처리기가 지우기 전 값
+ */
+static void lc_error_log(struct logiccap_dev *lc, int e, enum lc_cause cause)
+{
+	dev_warn(lc->dev,
+		 "error: cause=%s err=%d gen=%u inflight=%u depth=%u low=%u cb_gap_max=%lldus dma_done=%llu ready=%llu read=%llu | dmasr=0x%08x | fpga state=0x%08x err=0x%08x chunks=%u\n",
+		 lc_cause_name[cause], e, lc->session_gen, lc->inflight, lc->dma_depth,
+		 lc->inflight_low, lc->cb_gap_max_us, lc->dma_done, lc->frames_ready,
+		 lc->frames_read, readl(lc->dma_regs + LC_S2MM_DMASR),
+		 readl(lc->regs + LC_REG_STATE), readl(lc->regs + LC_REG_ERR_FLAGS),
+		 readl(lc->regs + LC_REG_CHUNKS_SENT));
+}
+
 /* 오류 발생. lock을 잡고 호출. 수집 중이면 ERROR로, START 중이면 start_err만 기록 */
 void lc_enter_error(struct logiccap_dev *lc, int e, enum lc_cause cause)
 {
 	if (cause == LC_CAUSE_DMA)
 		lc->dma_errors++;
-	else if (cause == LC_CAUSE_OVERRUN)
+	else if (cause == LC_CAUSE_OVERRUN || cause == LC_CAUSE_SLOT)
 		lc->overruns++;
 
 	if (lc->starting) {
@@ -28,6 +50,7 @@ void lc_enter_error(struct logiccap_dev *lc, int e, enum lc_cause cause)
 		return;
 	}
 	if (lc->state == LC_RUNNING) {
+		lc_error_log(lc, e, cause);
 		lc->state = LC_ERROR;
 		lc->err = e;
 		lc->dma_active = false;
@@ -50,9 +73,9 @@ static void lc_stop_log(struct logiccap_dev *lc, const char *what,
 		 d->prehalt_us, d->soft_reset, d->terminate_us, d->dmacr_first, d->dmasr_first, d->halted_us, idle);
 
 	spin_lock_irqsave(&lc->lock, flags);
-	dev_info(lc->dev, "%s: dma_done=%llu frames_ready=%llu frames_read=%llu discarded_complete=%u\n",
+	dev_info(lc->dev, "%s: dma_done=%llu frames_ready=%llu frames_read=%llu discarded_complete=%u depth=%u low=%u cb_gap_max=%lldus\n",
 		 what, lc->dma_done, lc->frames_ready, lc->frames_read,
-		 lc->discarded_complete);
+		 lc->discarded_complete, lc->dma_depth, lc->inflight_low, lc->cb_gap_max_us);
 	for (i = 0; i < lc->nslots; i++)
 		dev_info(lc->dev, "%s: slot%u state=%d blocks=%u\n", what, i,
 			 lc->slots[i].state, lc->slots[i].blocks_done);
@@ -352,7 +375,7 @@ static int lc_do_start(struct logiccap_dev *lc)
 	}
 	kref_get(&lc->ref);
 
-	/* DMA 요청 2건을 1건씩 제출 */
+	/* DMA 요청을 dma_depth건까지 1건씩 제출. 첫 건 뒤 DMA 시작 오류 확인 */
 	spin_lock_irqsave(&lc->lock, flags);
 	lc->session_ref = true;
 	lc->start_attempt++;
@@ -360,17 +383,18 @@ static int lc_do_start(struct logiccap_dev *lc)
 	lc->frames_ready = 0;
 	lc->frames_read = 0;
 	lc->discarded_complete = 0;
+	lc->dma_depth = lc_dma_depth_for(&lc->cfg);
+	lc->inflight_low = lc->dma_depth;
+	lc->cb_gap_max_us = 0;
+	lc->last_cb = ktime_get();	/* 첫 간격은 START부터 */
 	lc->dma_active = true;
 	ret = lc_dma_submit_one(lc);
 	if (!ret) {
 		dma_async_issue_pending(lc->rx_chan);
-		if (lc_dma_hw_fault(lc)) {
+		if (lc_dma_hw_fault(lc))
 			ret = -EIO;
-		} else {
-			ret = lc_dma_submit_one(lc);
-			if (!ret)
-				dma_async_issue_pending(lc->rx_chan);
-		}
+		else
+			ret = lc_dma_refill(lc);
 	}
 	if (ret) {
 		if (!lc->start_err)
@@ -658,6 +682,11 @@ static ssize_t lc_read(struct file *file, char __user *buf, size_t count,
 				lc->read_off = 0;
 				lc->read_idx = (idx + 1) % lc->nslots;
 				lc->frames_read++;
+				/* 슬롯이 비었으니 멈춰 있던 DMA 요청 보충 */
+				if (lc->dma_active && lc->state == LC_RUNNING) {
+					if (lc_dma_hw_fault(lc) || lc_dma_refill(lc))
+						lc_enter_error(lc, -EIO, LC_CAUSE_DMA);
+				}
 			}
 			ret = n;
 			break;
