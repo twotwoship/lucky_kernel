@@ -466,8 +466,7 @@ static int lc_do_config(struct logiccap_dev *lc, void __user *argp)
 
 	if (c.channel_mask != LA_CHANNEL_MASK_ALL ||
 	    c.reserved[0] || c.reserved[1] || c.reserved[2] ||
-	    (c.sample_rate_hz != LA_SAMPLE_HZ &&
-	     c.sample_rate_hz != LA_SAMPLE_HZ_100M) ||
+	    !lc_rate_div(c.sample_rate_hz) ||
 	    c.capture_size_kib != LA_CAPTURE_KIB)
 		return -EINVAL;
 

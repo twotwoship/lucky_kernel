@@ -47,15 +47,28 @@ int lc_hw_prepare_errdet(struct logiccap_dev *lc)
 	return 0;
 }
 
+/*
+ * 샘플링 레이트 → SAMPLE_DIV. FPGA는 100MHz를 정수로 나눠 샘플하므로
+ * 100MHz / n (Hz 반올림, n = 1~65535)만 받음. 아니면 0 (예: 30MHz)
+ */
+u32 lc_rate_div(u32 hz)
+{
+	u32 div;
+
+	if (!hz || hz > LA_SAMPLE_BASE_HZ)
+		return 0;
+	div = DIV_ROUND_CLOSEST(LA_SAMPLE_BASE_HZ, hz);
+	if (div > LC_SAMPLE_DIV_MAX || DIV_ROUND_CLOSEST(LA_SAMPLE_BASE_HZ, div) != hz)
+		return 0;
+	return div;
+}
+
 /* 채널 마스크·분주값·입력 선택을 쓰고 다시 읽어 확인 */
 int lc_hw_config(struct logiccap_dev *lc, const struct la_config *cfg)
 {
 	u32 div, src;
 
-	if (lc_param_test_div)
-		div = lc_param_test_div;
-	else
-		div = cfg->sample_rate_hz == LA_SAMPLE_HZ_100M ? 1 : 10;	/* aclk 100MHz 분주 */
+	div = lc_param_test_div ? lc_param_test_div : lc_rate_div(cfg->sample_rate_hz);
 	src = lc_param_test_src ? 1 : 0;
 
 	lc_wr(lc, LC_REG_CHANNEL_MASK, LA_CHANNEL_MASK_ALL);

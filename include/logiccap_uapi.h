@@ -8,15 +8,19 @@
 
 #define LA_FRAME_BYTES      (1024U * 1024U)   /* DDR 프레임 1MiB 고정 */
 #define LA_READ_BYTES       LA_FRAME_BYTES    /* 권장 read() 크기. 다른 값도 허용 */
+#define LA_SAMPLE_BASE_HZ   100000000U        /* FPGA 샘플 기준 클럭. 레이트 = 이 값 / 정수 n */
 #define LA_SAMPLE_HZ        10000000U         /* 10MHz (기본) */
-#define LA_SAMPLE_HZ_100M   100000000U        /* 100MHz */
+#define LA_SAMPLE_HZ_20M    20000000U
+#define LA_SAMPLE_HZ_25M    25000000U
+#define LA_SAMPLE_HZ_50M    50000000U
+#define LA_SAMPLE_HZ_100M   100000000U
 #define LA_CAPTURE_KIB      1024U             /* CONFIG 캡처 크기(KiB) */
 #define LA_CHANNEL_MASK_ALL 0xFFU             /* CH0~CH7 */
 
 struct la_config {
     __u8  channel_mask;      /* 0xFF만 허용 */
     __u8  reserved[3];       /* 모두 0 */
-    __u32 sample_rate_hz;    /* LA_SAMPLE_HZ 또는 LA_SAMPLE_HZ_100M만 허용 */
+    __u32 sample_rate_hz;    /* LA_SAMPLE_BASE_HZ / n (n = 1~65535, Hz 반올림)만 허용. 예: 10/20/25/50/100MHz, 33333333 */
     __u32 capture_size_kib;  /* 1024만 허용 */
 };                           /* 12바이트 */
 

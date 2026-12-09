@@ -55,14 +55,23 @@ int lc_dma_submit_one(struct logiccap_dev *lc)
 	return 0;
 }
 
-/* 샘플링 레이트별 DMA 요청 깊이. 시험용 분주(test_div)는 속도를 모르므로 얕게 */
+/*
+ * 샘플링 레이트별 DMA 요청 깊이. 10MHz 이하는 2건,
+ * 그보다 빠르면 약 LC_DMA_AHEAD_US 분량 (64 KiB 블록 = 655.36 ns x 분주 x 1000).
+ * 시험용 분주(test_div)는 속도를 모르므로 얕게
+ */
 u32 lc_dma_depth_for(const struct la_config *cfg)
 {
+	u32 div, blk_ns;
+
 	if (lc_param_dma_depth)
 		return lc_param_dma_depth;
-	if (!lc_param_test_div && cfg->sample_rate_hz == LA_SAMPLE_HZ_100M)
-		return LC_DMA_DEPTH_FAST;
-	return LC_DMA_DEPTH_SLOW;
+	div = lc_rate_div(cfg->sample_rate_hz);
+	if (lc_param_test_div || !div || div >= 10)
+		return LC_DMA_DEPTH_SLOW;
+	blk_ns = LC_BLK_BYTES * 10u * div;	/* 샘플 1개 = 10 ns x 분주 */
+	return clamp_t(u32, LC_DMA_AHEAD_US * 1000u / blk_ns,
+		       LC_DMA_DEPTH_SLOW, LC_DMA_DEPTH_MAX);
 }
 
 /*

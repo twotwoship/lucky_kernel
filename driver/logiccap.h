@@ -45,6 +45,7 @@
 #define LC_IRQ_ERR		BIT(0)
 
 #define LC_FPGA_IDLE_MS		10
+#define LC_SAMPLE_DIV_MAX	0xFFFFu	/* SAMPLE_DIV [15:0] */
 
 /* AXI DMA S2MM 레지스터. 정지할 때 RS 끄기·소프트 리셋만 쓰고 나머지는 읽기만 함 */
 #define LC_S2MM_DMACR		0x30
@@ -65,9 +66,9 @@
 #define LC_NSLOTS_MAX		8
 
 /* DMA에 미리 넣어 두는 64 KiB 요청 수. 완료 콜백이 (깊이 - 1)블록 늦어도 DMA가 쉬지 않음 */
-#define LC_DMA_DEPTH_SLOW	2	/* 10MHz: 1블록 6.5 ms */
-#define LC_DMA_DEPTH_FAST	64	/* 100MHz: 1블록 0.66 ms. 콜백이 10 ms 넘게 밀려도 되게 4 MiB(42 ms) 앞서 제출 */
+#define LC_DMA_DEPTH_SLOW	2	/* 10MHz 이하: 1블록 6.5 ms 이상 */
 #define LC_DMA_DEPTH_MAX	64
+#define LC_DMA_AHEAD_US		42000	/* 10MHz 초과: 약 42 ms 분량 앞서 제출 (100MHz 64, 50MHz 32, 25MHz 16, 20MHz 12) */
 
 /* DMA 정지 확인 비트 */
 #define LC_DMA_WRITES_STOPPED	BIT(0)	/* Halted 확인 */
@@ -213,6 +214,7 @@ void lc_fault_timer(struct timer_list *t);
 
 /* logiccap_hw.c */
 int lc_hw_prepare_errdet(struct logiccap_dev *lc);
+u32 lc_rate_div(u32 hz);
 int lc_hw_config(struct logiccap_dev *lc, const struct la_config *cfg);
 void lc_hw_start(struct logiccap_dev *lc);
 void lc_hw_stop(struct logiccap_dev *lc);
