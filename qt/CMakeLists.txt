@@ -16,6 +16,7 @@ target_include_directories(capture_decode PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(capture_decode PUBLIC cxx_std_17)
 
 add_library(capture_network STATIC
+    samplerates.h
     captureprotocol.cpp captureprotocol.h
     captureclient.cpp captureclient.h
 )

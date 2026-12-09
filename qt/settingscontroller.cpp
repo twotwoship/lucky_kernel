@@ -1,4 +1,5 @@
 #include "settingscontroller.h"
+#include "samplerates.h"
 #include "ui_mainwindow.h"
 
 #include <QDir>
@@ -129,10 +130,6 @@ void SettingsController::arrangeWidgets() {
     captureForm->addRow(QStringLiteral("수집 채널"), new QLabel("CH0~CH7 (0xFF)", ui_->tabCapture));
     captureForm->addRow(QStringLiteral("수집 방식"), new QLabel(QStringLiteral("STOP까지 연속 수집"), ui_->tabCapture));
     capture->addLayout(captureForm);
-    auto *captureNote = new QLabel(QStringLiteral("10MHz / 100MHz·8채널 수집을 요청합니다. 선택한 주파수를 장치가 지원해야 합니다. "
-        "통신 설정은 Qt 디코딩에 적용됩니다."), ui_->tabCapture);
-    captureNote->setWordWrap(true);
-    capture->addWidget(captureNote);
     capture->addStretch();
 
     auto *protocol = new QVBoxLayout(ui_->tabProtocol);
@@ -209,8 +206,8 @@ void SettingsController::arrangeWidgets() {
 
 void SettingsController::initializeChoices() {
     ui_->cmbSampleRate->clear();
-    ui_->cmbSampleRate->addItem("10 MHz", 10000000);
-    ui_->cmbSampleRate->addItem("100 MHz", 100000000);
+    for (const auto rate : CaptureRates::Supported)
+        ui_->cmbSampleRate->addItem(QStringLiteral("%1 MHz").arg(rate / 1000000U), int(rate));
     channels(ui_->cmbUartRx, true);
     channels(ui_->cmbUartTx, true);
     channels(ui_->cmbSpiClk, false);
@@ -406,8 +403,8 @@ CaptureSettings SettingsController::currentSettings() const {
 
 QStringList SettingsController::validationErrors(const CaptureSettings &settings) const {
     QStringList errors;
-    if (settings.sampleRate != 10000000 && settings.sampleRate != 100000000)
-        errors << QStringLiteral("샘플링 주파수는 10MHz 또는 100MHz를 선택하세요.");
+    if (!CaptureRates::isSupported(settings.sampleRate))
+        errors << QStringLiteral("샘플링 주파수는 10 / 20 / 25 / 50 / 100 MHz 중에서 선택하세요.");
     QString owners[8];
     QStringList names;
     for (const auto &g : settings.groups) {

@@ -1,6 +1,6 @@
 # TCP 수집 서버
 
-Qt CONFIG의 `sample_rate_hz`는 **10,000,000(10MHz)** 또는 **100,000,000(100MHz)**을 허용합니다. `channel_mask`는 `0xFF`, 프레임은 1MiB로 유지합니다.
+Qt CONFIG의 `sample_rate_hz`는 **10 / 20 / 25 / 50 / 100 MHz**에 해당하는 Hz 정수값을 허용합니다. `channel_mask`는 `0xFF`, 프레임은 1MiB로 유지합니다.
 
 서버는 선택한 주파수를 변경하지 않고 `LA_IOC_CONFIG`의 `la_config.sample_rate_hz`에 전달합니다. CONFIG payload 8바이트, ioctl 구조체 크기와 명령 번호는 기존과 같습니다.
 
@@ -16,9 +16,11 @@ Qt CONFIG의 `sample_rate_hz`는 **10,000,000(10MHz)** 또는 **100,000,000(100M
 
 ## 드라이버 연동
 
-드라이버 담당자는 두 주파수를 모두 허용하고, 선택한 값에 맞게 실제 수집 클록을 설정해야 합니다. 현재 저장소의 `driver/logiccap_fops.c`는 아직 10MHz만 허용하므로 담당자의 수정본 적용이 필요합니다. 이 Qt·서버 변경에서는 드라이버와 FPGA 코드를 수정하지 않습니다.
+드라이버는 다섯 주파수를 허용하고, 100MHz 기준 분주값을 각각 **10 / 5 / 4 / 2 / 1**로 설정해야 합니다. 현재 저장소의 `driver/logiccap_fops.c`, `driver/logiccap_hw.c`, `include/logiccap_uapi.h`에 해당 변경을 반영했습니다. FPGA RTL 변경은 필요하지 않습니다.
 
-드라이버가 CONFIG를 거부하면 서버는 CONFIG_ACK에 오류를 반환합니다. 예를 들어 `EINVAL`은 `-1`이며 Qt는 수집을 시작하지 않습니다. 100MHz를 10MHz로 대체하여 실행하지 않습니다.
+실보드에서 별도 DMA 개선 드라이버를 사용 중이면 주파수 변경분을 그 최신 소스에 병합한 뒤 빌드·재적재해야 합니다. 오래된 드라이버 전체로 교체하지 않습니다. 정상 주파수 시험에서는 강제 분주용 `test_div`가 0이어야 합니다.
+
+드라이버가 CONFIG를 거부하면 서버는 CONFIG_ACK에 오류를 반환합니다. 예를 들어 `EINVAL`은 `-1`이며 Qt는 수집을 시작하지 않습니다. 요청 주파수를 다른 값으로 대체하여 실행하지 않습니다.
 
 `tcp_server/include/logiccap_uapi.h`의 `LA_SAMPLE_HZ`는 기본값입니다. 서버의 허용 주파수를 하나로 제한하지 않으며, 커널 측의 지원 여부를 보장하지 않습니다. 실제 드라이버와 UAPI 구조체·ioctl 번호는 일치해야 합니다.
 
